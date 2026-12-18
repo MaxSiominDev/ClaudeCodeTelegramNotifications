@@ -28,10 +28,11 @@ def load_config(path):
     return config
 
 
-def truncate(text, limit):
-    if len(text) <= limit:
-        return text
-    return text[: limit - 3].rstrip() + "..."
+def prompt_preview(prompt):
+    text = " ".join(prompt.split())
+    if len(text) <= PROMPT_LIMIT:
+        return text or None
+    return text[: PROMPT_LIMIT - 3].rstrip() + "..."
 
 
 def last_prompt(transcript_path):
@@ -53,9 +54,7 @@ def last_prompt(transcript_path):
     except (OSError, UnicodeDecodeError):
         return None
 
-    if not prompt.strip():
-        return None
-    return truncate(" ".join(prompt.split()), PROMPT_LIMIT)
+    return prompt_preview(prompt)
 
 
 def as_dict(value):
@@ -158,13 +157,12 @@ def git_branch(cwd):
     return branch
 
 
-def build_payload(event, hook_input):
-    cwd = hook_input.get("cwd") or ""
+def build_payload(event, cwd, prompt):
     return {
         "event": event,
         "project": os.path.basename(cwd.rstrip("/")) or cwd,
         "branch": git_branch(cwd),
-        "prompt": last_prompt(hook_input.get("transcript_path")),
+        "prompt": prompt,
     }
 
 
@@ -182,32 +180,61 @@ def send(config, payload):
         pass
 
 
-def log(message):
+def log(message, path):
     try:
-        with open(LOG_PATH, "a", encoding="utf-8") as logfile:
+        with open(path, "a", encoding="utf-8") as logfile:
             logfile.write(f"{datetime.now().isoformat(timespec='seconds')} {message}\n")  # noqa: DTZ005 - local log timestamp
     except OSError:
         pass
 
 
-def main():
-    event = sys.argv[1] if len(sys.argv) > 1 else ""
+def notify_codex(argument):
+    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        notification = json.loads(argument)
+        if notification.get("type") != "agent-turn-complete":
+            return
+
+        cwd = notification.get("cwd") or os.getcwd()
+        messages = notification.get("input-messages")
+        prompt = None
+        if isinstance(messages, list) and messages and isinstance(messages[-1], str):
+            prompt = prompt_preview(messages[-1])
+        payload = build_payload("idle", cwd, prompt)
+        payload["source"] = "codex"
+        send(load_config(codex_home / "tg-notify.json"), payload)
+    except Exception as error:  # noqa: BLE001 - a hook must never break the session
+        log(f"codex: {type(error).__name__}: {error}", codex_home / "tg-notify.log")
+
+
+def notify_claude(event):
     if event not in EVENTS:
-        log(f"unknown event {event!r}, expected one of {', '.join(EVENTS)}")
-        return 0
+        log(f"unknown event {event!r}, expected one of {', '.join(EVENTS)}", LOG_PATH)
+        return
 
     try:
         hook_input = json.load(sys.stdin)
-        if event == "permission" and pending_question(hook_input.get("transcript_path")):
+        transcript_path = hook_input.get("transcript_path")
+        if event == "permission" and pending_question(transcript_path):
             event = "question"
         if event == "idle":
-            agents = running_agents(hook_input.get("transcript_path"))
+            agents = running_agents(transcript_path)
             if agents:
-                log(f"idle: suppressed, background agents running: {', '.join(sorted(agents))}")
-                return 0
-        send(load_config(CONFIG_PATH), build_payload(event, hook_input))
+                log(f"idle: suppressed, background agents running: {', '.join(sorted(agents))}", LOG_PATH)
+                return
+        config = load_config(CONFIG_PATH)
+        payload = build_payload(event, hook_input.get("cwd") or "", last_prompt(transcript_path))
+        send(config, payload)
     except Exception as error:  # noqa: BLE001 - a hook must never break the session
-        log(f"{event}: {type(error).__name__}: {error}")
+        log(f"{event}: {type(error).__name__}: {error}", LOG_PATH)
+
+
+def main():
+    event = sys.argv[1] if len(sys.argv) > 1 else ""
+    if event == "codex":
+        notify_codex(sys.argv[2] if len(sys.argv) > 2 else "")
+    else:
+        notify_claude(event)
     return 0
 
 

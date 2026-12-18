@@ -53,7 +53,8 @@ def request_body(event):
 
 
 def build_message(payload):
-    title = "Claude Code · " + payload["project"]
+    source = "Codex" if payload.get("source") == "codex" else "Claude Code"
+    title = source + " · " + payload["project"]
     if payload.get("branch"):
         title += " · " + payload["branch"]
 

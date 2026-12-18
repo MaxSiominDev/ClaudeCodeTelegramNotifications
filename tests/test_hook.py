@@ -293,7 +293,7 @@ class GitBranchTest(unittest.TestCase):
 class BuildPayloadTest(unittest.TestCase):
     def test_takes_project_from_working_directory(self):
         with mock.patch.object(hook, "git_branch", return_value="main"):
-            payload = hook.build_payload("idle", {"cwd": "/Users/max/projects/notifier/"})
+            payload = hook.build_payload("idle", "/Users/max/projects/notifier/", None)
 
         self.assertEqual(payload["project"], "notifier")
         self.assertEqual(payload["branch"], "main")
@@ -431,6 +431,67 @@ class MainTest(unittest.TestCase):
             sys, "argv", ["cc_tg_notify.py", "idle"]
         ), mock.patch.object(hook, "send", side_effect=OSError("connection refused")):
             self.assertEqual(hook.main(), 0)
+        self.assertIn("connection refused", self.log.read_text(encoding="utf-8"))
+
+
+class CodexNotifyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp_path = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.config = {"url": "https://example.com", "secret": "s"}
+        (self.tmp_path / "tg-notify.json").write_text(json.dumps(self.config), encoding="utf-8")
+        self.enterContext(mock.patch.dict(hook.os.environ, {"CODEX_HOME": str(self.tmp_path)}))
+        self.enterContext(mock.patch.object(hook, "git_branch", return_value="main"))
+        self.send = self.enterContext(mock.patch.object(hook, "send"))
+        self.log = self.tmp_path / "tg-notify.log"
+
+    def notify(self, argument):
+        with mock.patch.object(sys, "argv", ["cc_tg_notify.py", "codex", argument]):
+            self.assertEqual(hook.main(), 0)
+
+    def test_sends_completed_turn_with_latest_user_prompt(self):
+        self.notify(json.dumps({
+            "type": "agent-turn-complete",
+            "cwd": "/projects/notifier",
+            "input-messages": ["earlier prompt", "add\n " + "x" * 250],
+            "last-assistant-message": "private assistant response",
+        }))
+
+        self.send.assert_called_once_with(
+            self.config,
+            {
+                "event": "idle",
+                "source": "codex",
+                "project": "notifier",
+                "branch": "main",
+                "prompt": "add " + "x" * (hook.PROMPT_LIMIT - 7) + "...",
+            },
+        )
+
+    def test_uses_current_directory_when_cwd_is_absent_and_omits_empty_prompt(self):
+        with mock.patch.object(hook.os, "getcwd", return_value="/projects/notifier"):
+            self.notify('{"type":"agent-turn-complete","input-messages":[]}')
+
+        payload = self.send.call_args.args[1]
+        self.assertEqual(payload["project"], "notifier")
+        self.assertIsNone(payload["prompt"])
+        hook.git_branch.assert_called_once_with("/projects/notifier")
+
+    def test_ignores_other_events(self):
+        self.notify('{"type":"approval-requested"}')
+
+        self.send.assert_not_called()
+        self.assertFalse(self.log.exists())
+
+    def test_logs_invalid_json(self):
+        self.notify("broken JSON")
+
+        self.send.assert_not_called()
+        self.assertIn("JSONDecodeError", self.log.read_text(encoding="utf-8"))
+
+    def test_logs_unreachable_function(self):
+        self.send.side_effect = OSError("connection refused")
+        self.notify('{"type":"agent-turn-complete","cwd":"/projects/notifier"}')
+
         self.assertIn("connection refused", self.log.read_text(encoding="utf-8"))
 
 
