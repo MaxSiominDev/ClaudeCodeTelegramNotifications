@@ -92,6 +92,15 @@ class HandlerTest(unittest.TestCase):
         )
         self.assertEqual(result["statusCode"], 200)
 
+    def test_labels_codex_messages(self):
+        result = index.handler(request(self.payload(source="codex", prompt="add tests")), None)
+
+        self.assertEqual(result["statusCode"], 200)
+        self.assertEqual(
+            self.telegram.call_args.args[1],
+            "Codex · notifier · main\nFinished responding, waiting for you\n\n> add tests",
+        )
+
     def test_decodes_base64_body_with_cyrillic_prompt(self):
         event = request(self.payload(prompt="добавь тесты"))
         event["body"] = base64.b64encode(event["body"].encode("utf-8")).decode("ascii")

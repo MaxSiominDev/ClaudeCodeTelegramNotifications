@@ -1,6 +1,6 @@
 # Setup
 
-The setup has two parts: a Cloud Function and a hook on your machine. Use your existing Telegram bot token and chat ID.
+The setup uses a Cloud Function and a local notifier for Claude Code or Codex CLI. Use your existing Telegram bot token and chat ID.
 
 ## 1. Cloud Function
 
@@ -54,7 +54,7 @@ curl -X POST "<FUNCTION_URL>" \
 
 You should get a Telegram message.
 
-## 2. Hook
+## 2. Claude Code
 
 Install the hook and copy its config.
 ```bash
@@ -112,20 +112,46 @@ You can test the hook directly instead of waiting for a real notification.
 echo "{\"cwd\":\"$PWD\",\"transcript_path\":\"\"}" | ~/.claude/hooks/cc_tg_notify.py idle
 ```
 
-## When nothing arrives
+## 3. Codex CLI
 
-The hook is designed not to break a Claude Code session.
+If you already use this project with Claude Code, deploy the updated Cloud Function first so it can label messages from Codex. Both clients can use the same function URL and secret.
 
-If something goes wrong, it writes the error to `~/.claude/cc-tg-notify.log` and still exits successfully.
+Install the notifier and copy its config.
 
-Check the log with
 ```bash
-tail ~/.claude/cc-tg-notify.log
+mkdir -p "${CODEX_HOME:-$HOME/.codex}/hooks"
+cp hooks/cc_tg_notify.py "${CODEX_HOME:-$HOME/.codex}/hooks/"
+if [ ! -e "${CODEX_HOME:-$HOME/.codex}/tg-notify.json" ]; then
+  cp hooks/config.example.json "${CODEX_HOME:-$HOME/.codex}/tg-notify.json"
+fi
+chmod 600 "${CODEX_HOME:-$HOME/.codex}/tg-notify.json"
 ```
 
-If the log is empty but no Telegram message arrives, the request probably reached the function. Check the function logs in Yandex Cloud.
+Add the function URL and secret to `tg-notify.json`.
 
-- `403` means the secret in `~/.claude/cc-tg-notify.json` does not match `NOTIFY_SECRET`
+Set `notify` at the top level of `~/.codex/config.toml`, or in `$CODEX_HOME/config.toml` if you set `CODEX_HOME`. Use the absolute path to the script you copied. If you already have a `notify` setting, this example replaces its command.
+
+```toml
+notify = ["python3", "/absolute/path/to/.codex/hooks/cc_tg_notify.py", "codex"]
+```
+
+Restart Codex CLI. To test the notifier directly, run this from a project directory.
+
+```bash
+python3 "${CODEX_HOME:-$HOME/.codex}/hooks/cc_tg_notify.py" codex \
+  '{"type":"agent-turn-complete","input-messages":["hello"]}'
+```
+
+## When nothing arrives
+
+The notifier logs errors and exits successfully. Check the log for your client.
+
+- Claude Code uses `~/.claude/cc-tg-notify.log`.
+- Codex uses `~/.codex/tg-notify.log`, or `$CODEX_HOME/tg-notify.log` if set.
+
+If no Telegram message arrives, also check the function logs in Yandex Cloud.
+
+- `403` means the client config secret does not match `NOTIFY_SECRET`
 - `500 not configured` means one of the required environment variables is missing or empty. The log line shows which one
 - `502 telegram unavailable` means the function could not reach the Bot API
 - When using a self-hosted server, a `403` inside that error usually means `TELEGRAM_API_TOKEN` is missing or incorrect
